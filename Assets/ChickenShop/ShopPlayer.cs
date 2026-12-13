@@ -21,6 +21,19 @@ public sealed class ShopPlayer : MonoBehaviour
         var keys = Keyboard.current;
         var mouse = Mouse.current;
         if (keys == null) return;
+        if (game.GameOver)
+        {
+            SetCursor(false);
+            if (mouse?.leftButton.wasPressedThisFrame == true)
+                game.ClickGameOver(mouse.position.ReadValue());
+            return;
+        }
+        if (game.Preparing)
+        {
+            game.UpdatePrep(mouse?.delta.ReadValue() ?? Vector2.zero, mouse?.leftButton.isPressed == true,
+                mouse?.leftButton.wasPressedThisFrame == true, keys.escapeKey.wasPressedThisFrame);
+            return;
+        }
         if (game.PosOpen)
         {
             if (keys.escapeKey.wasPressedThisFrame) game.ClosePos();
@@ -34,23 +47,19 @@ public sealed class ShopPlayer : MonoBehaviour
             return;
         }
 
-        int tabletDirection = (keys.downArrowKey.wasPressedThisFrame ? 1 : 0) -
-            (keys.upArrowKey.wasPressedThisFrame ? 1 : 0);
-        bool tabletWasOpen = game.TabletOpen;
-        bool handledTablet = game.HandleTabletInput(keys.tabKey.wasPressedThisFrame, keys.escapeKey.wasPressedThisFrame,
+        if (game.TabletOpen)
+        {
+            int tabletDirection = (keys.downArrowKey.wasPressedThisFrame ? 1 : 0) -
+                (keys.upArrowKey.wasPressedThisFrame ? 1 : 0);
+            game.HandleTabletInput(keys.escapeKey.wasPressedThisFrame,
                 keys.digit1Key.wasPressedThisFrame, keys.digit2Key.wasPressedThisFrame, tabletDirection,
                 keys.enterKey.wasPressedThisFrame || keys.numpadEnterKey.wasPressedThisFrame);
-        if (tabletWasOpen && game.TabletOpen && mouse != null && mouse.leftButton.wasPressedThisFrame)
-            game.ClickTablet(mouse.position.ReadValue());
-
-        if (!tabletWasOpen && game.TabletOpen)
-        {
-            cursorWasLocked = Cursor.lockState == CursorLockMode.Locked;
-            SetCursor(false);
+            if (keys.rKey.wasPressedThisFrame) game.CycleIngredient();
+            if (game.TabletOpen && mouse != null && mouse.leftButton.wasPressedThisFrame)
+                game.ClickTablet(mouse.position.ReadValue());
+            if (!game.TabletOpen) SetCursor(cursorWasLocked);
+            return;
         }
-        else if (tabletWasOpen && !game.TabletOpen) SetCursor(cursorWasLocked);
-
-        if (handledTablet) return;
         if (mouse == null) return;
 
         if (keys.escapeKey.wasPressedThisFrame) SetCursor(false);
@@ -69,21 +78,23 @@ public sealed class ShopPlayer : MonoBehaviour
 
         ShopStation station = null;
         Vector3? interactionPoint = null;
-        if (Physics.Raycast(view.transform.position, view.transform.forward, out var hit, 3f))
+        Vector3? interactionNormal = null;
+        if (Physics.Raycast(view.transform.position, view.transform.forward, out var hit, 2.4f))
         {
             station = hit.collider.GetComponentInParent<ShopStation>();
             interactionPoint = hit.point;
+            interactionNormal = hit.normal;
         }
 
-        game.Hover(station);
-        if (keys.eKey.wasPressedThisFrame) game.Interact(station, interactionPoint);
-        if (game.PosOpen)
+        game.Hover(station, interactionPoint);
+        if (keys.fKey.wasPressedThisFrame) game.Interact(station, interactionPoint, interactionNormal);
+        if (game.InterfaceOpen)
         {
             cursorWasLocked = Cursor.lockState == CursorLockMode.Locked;
             SetCursor(false);
             return;
         }
-        if (keys.qKey.wasPressedThisFrame) game.Alternate(station);
+        if (keys.qKey.wasPressedThisFrame) game.Alternate(station, interactionPoint, interactionNormal);
         if (keys.rKey.wasPressedThisFrame) game.Third(station);
     }
 
