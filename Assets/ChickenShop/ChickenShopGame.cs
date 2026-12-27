@@ -4,6 +4,7 @@ using UnityEngine;
 using UnityEngine.UI;
 using TMPro;
 using static ShopRules;
+using static ShopMenu;
 
 public sealed class ChickenShopGame : MonoBehaviour
 {
@@ -14,7 +15,7 @@ public sealed class ChickenShopGame : MonoBehaviour
         [UnityEngine.Serialization.FormerlySerializedAs("reputation")] public int rep = 50;
         public int day = 1, cash = 30000, stock = 3;
         public int stockPieces, stockBoneless;
-        public bool hasFryer2, hallOpen;
+        public bool hasFryer2, hallOpen, stockedUnlockedIngredients;
         public string menus = "tongdak";
         public int upgrades, ending;
         public int worker = -1;
@@ -27,7 +28,8 @@ public sealed class ChickenShopGame : MonoBehaviour
         public int number, recipe, request, channel, table;
         public float received, promise, pickup, deadline, eatingUntil;
         public bool registered;
-        public bool accepted, noted, extra, sides, relativePickup;
+        public bool WantsQuarters => request == QuarterRequest;
+        public bool accepted, noted, sides, relativePickup;
         public int receiptSlot = -1;
     }
 
@@ -37,6 +39,7 @@ public sealed class ChickenShopGame : MonoBehaviour
     {
         public int recipe;
         public Stage stage;
+        public bool quartered;
         public float quality = 1, frySeconds;
     }
 
@@ -45,17 +48,39 @@ public sealed class ChickenShopGame : MonoBehaviour
         public Food food;
         public float started, duration, fryTarget;
         public bool parCook;
-    }
-
-    private sealed class Recipe
-    {
-        public readonly string name;
-        public readonly int minutes, price;
-        public Recipe(string name, int minutes, int price)
+        public BonelessBasket batch;
+        public void Clear()
         {
-            this.name = name;
-            this.minutes = minutes;
-            this.price = price;
+            batch?.Dispose();
+            batch = null;
+            food = null;
+        }
+        public float FryElapsed(float time) => Mathf.Max(0, time - started);
+        public float FrySeconds(float time) => food.frySeconds + FryElapsed(time);
+
+        public Transform Basket { get; private set; }
+        private Transform foodAnchor;
+        private Vector3 raisedBasket, raisedFood;
+        private float depth;
+
+        public void BindBasket(Transform mesh, Transform anchor)
+        {
+            Basket = mesh;
+            foodAnchor = anchor;
+            if (Basket == null) return;
+            raisedBasket = Basket.localPosition;
+            raisedFood = anchor.localPosition;
+        }
+
+        public void MoveBasket(float deltaTime)
+        {
+            if (Basket == null) return;
+            float target = food != null ? 1 : 0;
+            if (depth == target) return;
+            depth = Mathf.MoveTowards(depth, target, deltaTime / .35f);
+            Vector3 offset = Vector3.down * Mathf.SmoothStep(0, .12f, depth);
+            Basket.localPosition = raisedBasket + offset;
+            foodAnchor.localPosition = raisedFood + offset;
         }
     }
 
@@ -63,21 +88,21 @@ public sealed class ChickenShopGame : MonoBehaviour
     private const string PreviousSaveKey = "ChickenShop.Day.v1";
     private const int PickupMinutes = 23;
     private const int PhonePickup = 0, WalkIn = 1, DineIn = 2, PhoneDelivery = 3;
-    private static readonly Recipe[] Recipes =
+    // ID는 저장 데이터의 비트 위치이므로 항목을 삭제해도 재정렬하지 않는다.
+    private static readonly Dictionary<int, (string name, int price)> Upgrades = new()
     {
-        new("통닭", 15, 16000), new("후라이드", 15, 17000), new("양념치킨", 15, 18000),
-        new("간장치킨", 15, 19000), new("치즈치킨", 15, 19000), new("매운치킨", 15, 19000),
-        new("순살치킨", 7, 18000), new("치즈볼", 5, 5000), new("소떡", 5, 5000),
-        new("어묵탕", 5, 10000), new("떡볶이", 3, 8000), new("우동", 3, 8000)
-    };
-    private static readonly string[] Upgrades =
-    {
-        "튀김기 추가", "냉동고 확장", "홀 확장", "후라이드치킨", "양념치킨", "순살치킨",
-        "서빙 로봇", "에어컨", "히터 기능", "간장치킨", "치즈치킨", "매운치킨", "아르바이트생"
-    };
-    private static readonly int[] Prices =
-    {
-        60000, 15000, 200000, 30000, 40000, 40000, 22000, 12000, 8000, 50000, 50000, 50000, 6000
+        [0] = ("튀김기 추가", 60000),
+        [1] = ("냉동고 확장", 15000),
+        [2] = ("홀 확장", 200000),
+        [3] = ("후라이드치킨", 30000),
+        [4] = ("양념치킨", 40000),
+        [5] = ("순살치킨", 40000),
+        [7] = ("에어컨", 12000),
+        [8] = ("히터 기능", 8000),
+        [9] = ("간장치킨", 50000),
+        [10] = ("치즈치킨", 50000),
+        [11] = ("매운치킨", 50000),
+        [12] = ("아르바이트생", 6000)
     };
     private static readonly string[] Incidents =
     {
@@ -122,11 +147,19 @@ public sealed class ChickenShopGame : MonoBehaviour
     private Food[] droppedFood;
     private bool[] droppedBowls, dirtyDroppedBowls;
     private Mesh roundFoodMesh, boxMesh;
+    [SerializeField, Min(0f), InspectorName("버무리기 힘 배수")]
+    [Tooltip("반죽과 양념을 저을 때 미는 힘, 들어 올리는 힘, 회전 토크에 적용합니다. 1은 기본 세기입니다.")]
+    private float mixingForceMultiplier = 1f;
     private PrepMinigame prep;
+    private ChickenModels chickenModels;
+    private ChickenPrepPhysics prepPhysics;
+    private Cooker openingBasket;
+    private const int QuarterRequest = 4;
     private Action finishPrep;
     private Transform prepCamera;
     private Vector3 normalViewPosition;
     private Quaternion normalViewRotation;
+    private Vector2 savedPromptPosition, savedGaugePosition;
     private Vector3 foodViewPosition;
     private float prepCompleteAt;
     private float fridgeCloseAt;
@@ -136,7 +169,7 @@ public sealed class ChickenShopGame : MonoBehaviour
     private Order posOrder;
     private bool editingMenu, confirmingRestart;
     private int swapMenuIndex = -1;
-    private readonly int[] visibleTicketRecipes = new int[4];
+    private int[] visibleTicketRecipes;
     public Image timer;
     [SerializeField] private GameObject promptPanel, gaugePanel, gaugeZone;
     [SerializeField] private TMP_Text gaugeLabel, ringText;
@@ -149,12 +182,20 @@ public sealed class ChickenShopGame : MonoBehaviour
     private static readonly Color GaugeNormal = new(.95f, .62f, .20f);
     private static readonly Color GaugePerfect = new(.42f, .80f, .47f);
     private static readonly Color GaugeBurnt = new(.85f, .25f, .20f);
-    public GameObject secondFryer, hall, fridge, selfBar, kiosk, robot, climate, worker, foldingWindow, hallShutter, expansionShutter;
+    public GameObject secondFryer, hall, fridge, selfBar, kiosk, climate, worker, foldingWindow, hallShutter, expansionShutter;
     public GameObject[] guests;
     [SerializeField] private TMP_Text[] guestSigns;
     public ShopStation[] cookingStations;
 
     private readonly List<Order> orders = new();
+    private readonly List<int> seats = new();
+    private bool ordersDirty = true, tabletDirty;
+    private int displayedMinute = -1;
+    private (int day, int level, int cash, int reputation, int whole, int pieces, int boneless) displayedStatus;
+    private (int receipt, bool bowl, int recipe, Stage stage) displayedHand;
+    private Image[] guestBackdrops;
+    private MeshFilter heldMesh;
+    private readonly Renderer[] cookerRenderers = new Renderer[BurnerIndex + 1];
     private readonly Cooker[] cookers = { new(), new(), new(), new(), new(), new() };
     private const int MicrowaveIndex = 4, BurnerIndex = 5;
     private float nextHallOrder;
@@ -165,7 +206,7 @@ public sealed class ChickenShopGame : MonoBehaviour
     private ShopStation hovered;
     private float now, nextOrder, waterReady, incidentDeadline;
     private int served, revenue, nextNumber, bags, boxes, shopChoice, promiseMinutes = 15;
-    private int incident = -1, workerIssue, workerTasks, hallVisits, incidentTable;
+    private int incident = -1, workerIssue, hallVisits, incidentTable;
     private bool summary, windowOpen, endingShown, minorGuest;
     private bool[] dirtyTables;
     private Vector3[] tablePositions;
@@ -177,7 +218,7 @@ public sealed class ChickenShopGame : MonoBehaviour
     public bool PosOpen => posRoot.activeSelf;
     public bool InterfaceOpen => TabletOpen || PosOpen;
     public bool GameOver => save.ending >= 2;
-    private static readonly string[] MenuKeys = { "tongdak", "fried", "yangnyeom", "soy", "cheese", "spicy", "boneless" };
+    private readonly ShopMenu menu = new();
     private static readonly string[] IngredientNames = { "생닭", "조각 닭", "순살 봉지" };
     private static readonly int[] IngredientPrices = { 5000, 6000, 7000 };
     private static readonly int[] IngredientCapacity = { 6, 4, 5 };
@@ -193,7 +234,7 @@ public sealed class ChickenShopGame : MonoBehaviour
     private static int IngredientFor(int recipe) => recipe == 0 ? 0 : recipe == 6 ? 2 : 1;
     private bool IngredientUnlocked(int kind) => kind == 0 || (kind == 2 ? CanOrderRecipe(6) :
         CanOrderRecipe(1) || CanOrderRecipe(2) || CanOrderRecipe(3) || CanOrderRecipe(4) || CanOrderRecipe(5));
-    private int RestockPrice => restockItems[0] * 5000 + restockItems[1] * 6000 + restockItems[2] * 7000;
+    private int RestockPrice => restockItems[0] * IngredientPrices[0] + restockItems[1] * IngredientPrices[1] + restockItems[2] * IngredientPrices[2];
     public void CycleIngredient()
     {
         if (!TabletOpen || facilityTab) return;
@@ -209,7 +250,6 @@ public sealed class ChickenShopGame : MonoBehaviour
     private static readonly Color BurntColor = new(.30f, .16f, .07f);
 
     private int Level => ShopRules.Level(save.sales);
-    private int Season => (save.day - 1) / 13 % 4;
     private static bool IsPhone(int channel) => channel == PhonePickup || channel == PhoneDelivery;
     private bool Has(int slot) => slot switch
     {
@@ -222,20 +262,50 @@ public sealed class ChickenShopGame : MonoBehaviour
 
     void Awake()
     {
+        visibleTicketRecipes = new int[posLineRoots.Length];
         dirtyTables = new bool[guests.Length];
         droppedFood = new Food[dropSlots.Length];
         droppedBowls = new bool[dropSlots.Length];
         dirtyDroppedBowls = new bool[dropSlots.Length];
-        roundFoodMesh = heldFood.GetComponent<MeshFilter>().sharedMesh;
+        heldMesh = heldFood.GetComponent<MeshFilter>();
+        roundFoodMesh = heldMesh.sharedMesh;
+        guestBackdrops = Array.ConvertAll(guestSigns, sign => sign.transform.parent.GetComponentInChildren<Image>(true));
+        foreach (var station in cookingStations)
+        {
+            int index = station.action == ShopAction.Fryer ? station.index * 2 : PeekCooker(station);
+            if (index < 0 || index >= cookerRenderers.Length) continue;
+            cookerRenderers[index] = station.contents.GetComponent<Renderer>();
+            if (station.action == ShopAction.Fryer)
+            {
+                cookerRenderers[index + 1] = station.secondaryContents.GetComponent<Renderer>();
+                cookers[index].BindBasket(station.leftBasket, station.contents.transform);
+                cookers[index + 1].BindBasket(station.rightBasket, station.secondaryContents.transform);
+            }
+        }
         foodViewPosition = heldFood.transform.localPosition;
         boxMesh = receiptSurface.GetComponent<MeshFilter>().sharedMesh;
         tablePositions = Array.ConvertAll(guests, guest => guest.transform.parent.localPosition);
         foodTint = new MaterialPropertyBlock();
+        chickenModels = new ChickenModels(heldFood.sharedMaterial);
         baseColorId = Shader.PropertyToID("_BaseColor");
         save = LoadSave();
         if (save == null || save.day < 1) save = new Save();
+        UnlockStartingFeatures();
         phoneAudio.clip = MakePhoneRing();
         BeginDay();
+    }
+
+    private void UnlockStartingFeatures()
+    {
+        menu.Load(save.menus);
+        for (int i = 0; i < Recipes.Length; i++) menu.Unlock(i);
+        foreach (int id in Upgrades.Keys) save.upgrades |= 1 << id;
+        save.hasFryer2 = save.hallOpen = true;
+        if (save.worker < 0) save.worker = 4;
+        if (save.stockedUnlockedIngredients) return;
+        save.stockPieces = Mathf.Max(save.stockPieces, 3);
+        save.stockBoneless = Mathf.Max(save.stockBoneless, 3);
+        save.stockedUnlockedIngredients = true;
     }
 
     private static AudioClip MakePhoneRing()
@@ -265,7 +335,7 @@ public sealed class ChickenShopGame : MonoBehaviour
         legacy.menus = "tongdak";
         if (legacy.sales >= 24000) legacy.menus += ",fried,yangnyeom,boneless";
         for (int i = 3; i <= 5; i++)
-            if ((legacy.upgrades & (1 << (i + 6))) != 0) legacy.menus += "," + MenuKeys[i];
+            if ((legacy.upgrades & (1 << (i + 6))) != 0) legacy.menus += "," + Recipes[i].key;
         PlayerPrefs.SetString(SaveKey, JsonUtility.ToJson(legacy));
         PlayerPrefs.Save();
         return legacy;
@@ -296,11 +366,11 @@ public sealed class ChickenShopGame : MonoBehaviour
             bowlDirty = false;
             Say("보울 세척 완료 · 작업대에 돌려놓으세요.");
         }
-        bool ringing = !summary && !GameOver && orders.Exists(order => order.channel == PhonePickup && !order.accepted);
+        bool ringing = !summary && !GameOver && orders.Exists(order => IsPhone(order.channel) && !order.accepted);
         if (ringing && !phoneAudio.isPlaying) phoneAudio.Play();
         else if (!ringing && phoneAudio.isPlaying) phoneAudio.Stop();
-        Draw();
-        if (TabletOpen) DrawTablet();
+        Draw(ringing);
+        if (TabletOpen && tabletDirty) DrawTablet();
     }
 
     private void OpenTablet()
@@ -321,6 +391,7 @@ public sealed class ChickenShopGame : MonoBehaviour
             tabletRoot.SetActive(false);
             return;
         }
+        if (ordersTab || facilitiesTab || direction != 0 || confirm) tabletDirty = true;
         if (ordersTab || facilitiesTab)
         {
             facilityTab = facilitiesTab;
@@ -366,6 +437,7 @@ public sealed class ChickenShopGame : MonoBehaviour
     public void ClickTablet(Vector2 screenPosition)
     {
         if (!TabletOpen) return;
+        tabletDirty = true;
         bool Hit(TMP_Text control) => HitControl(control, screenPosition);
         if (Hit(tabletRestart))
         {
@@ -400,6 +472,7 @@ public sealed class ChickenShopGame : MonoBehaviour
 
     private void DrawTablet()
     {
+        tabletDirty = false;
         tabletTabs.transform.parent.GetComponent<Image>().color = facilityTab ? Panel : Accent;
         tabletFacilityTab.transform.parent.GetComponent<Image>().color = facilityTab ? Accent : Panel;
         tabletRestart.text = confirmingRestart ? "초기화 확인" : "새 게임";
@@ -420,8 +493,8 @@ public sealed class ChickenShopGame : MonoBehaviour
         {
             int id = MenuUpgradeIds[row];
             int recipe = UpgradeMenu(id);
-            tabletMenuNames[row].text = Upgrades[id];
-            tabletMenuInfo[row].text = $"Lv.{(id >= 9 ? 3 : 2)} 필요 · 해금 {Prices[id]:N0}원 · 판매가 {Recipes[recipe].price:N0}원";
+            tabletMenuNames[row].text = Upgrades[id].name;
+            tabletMenuInfo[row].text = $"판매가 {Recipes[recipe].price:N0}원";
             bool purchased = IsPurchased(id);
             tabletMenuUnlock[row].text = purchased ? "해금됨" : "해금";
             tabletMenuUnlock[row].transform.parent.GetComponent<Image>().color = purchased ? Panel : Accent;
@@ -430,9 +503,52 @@ public sealed class ChickenShopGame : MonoBehaviour
 
     private int DailyTarget => PhoneLimit(save.day);
     private int HallTarget => Has(2) ? HallLimit(save.day) : 0;
+    private readonly ShopAvailability availability = new();
+    private readonly List<int> phoneChoices = new(7);
+
+    private void CountFood(Food food)
+    {
+        if (food != null)
+            availability.AddFood(food.recipe, food.stage == Stage.Packed, food.stage == Stage.Seasoned, food.quartered);
+    }
+
+    private void RefreshAvailability()
+    {
+        availability.Reset(save.stock, save.stockPieces, save.stockBoneless);
+        CountFood(carried);
+        foreach (var cooker in cookers) CountFood(cooker.food);
+        foreach (var food in droppedFood) CountFood(food);
+        foreach (var order in orders)
+            if (order.eatingUntil <= 0)
+                availability.Reserve(order.recipe, order.channel == DineIn, order.WantsQuarters);
+    }
+
+    private bool CanTakePhoneOrder(int recipe) => availability.CanPack(recipe) ||
+        (recipe == 0 && Has(2) && availability.CanPackQuarters);
+
+    private bool HasPhoneChoices()
+    {
+        phoneChoices.Clear();
+        for (int i = 0; i < menu.Count; i++)
+        {
+            int recipe = menu[i];
+            if (save.day == 1 && recipe != 0) continue;
+            if (CanTakePhoneOrder(recipe)) phoneChoices.Add(recipe);
+        }
+        return phoneChoices.Count > 0;
+    }
+
+    private bool CanExpectCustomers()
+    {
+        if (phoneArrivals >= DailyTarget && hallArrivals >= HallTarget) return false;
+        RefreshAvailability();
+        return (hallArrivals < HallTarget && availability.CanSeat) ||
+               (phoneArrivals < DailyTarget && HasPhoneChoices());
+    }
 
     private void BeginDay()
     {
+        ordersDirty = true;
         heldReceipt = null;
         bowlDirty = holdingBowl = false;
         bowlSauce = -1;
@@ -454,9 +570,13 @@ public sealed class ChickenShopGame : MonoBehaviour
         Array.Clear(restockItems, 0, restockItems.Length);
         waterReady = 0;
         orders.Clear();
-        foreach (var cooker in cookers) cooker.food = null;
+        foreach (var cooker in cookers)
+        {
+            cooker.Clear();
+            cooker.MoveBasket(1f);
+        }
         carried = parFried = null;
-        served = revenue = bags = boxes = workerTasks = hallVisits = 0;
+        served = revenue = bags = boxes = hallVisits = 0;
         nextNumber = 1;
         selectedNumber = 0;
         Array.Clear(dirtyTables, 0, dirtyTables.Length);
@@ -466,7 +586,7 @@ public sealed class ChickenShopGame : MonoBehaviour
         for (int i = 0; i < guests.Length; i++) ResetTable(i);
         summary = false;
         endingShown = false;
-        workerIssue = save.worker >= 0 && UnityEngine.Random.value < .15f ? UnityEngine.Random.Range(1, 3) : 0;
+        workerIssue = save.day > 1 && save.worker >= 0 && UnityEngine.Random.value < .15f ? UnityEngine.Random.Range(1, 3) : 0;
         if (workerIssue == 1) save.cash = Mathf.Max(0, save.cash - 3000);
         foreach (var guest in guests) guest.SetActive(false);
         ApplyUpgrades();
@@ -475,16 +595,24 @@ public sealed class ChickenShopGame : MonoBehaviour
 
     private void UpdateOrderSchedule()
     {
+        int waiting = 0;
         for (int i = orders.Count - 1; i >= 0; i--)
         {
             var order = orders[i];
             if (order.eatingUntil > 0 && now >= order.eatingUntil)
             {
                 guests[order.table].SetActive(false);
+                ordersDirty = true;
                 orders.RemoveAt(i);
                 continue;
             }
-            if (order.deadline <= 0 || now < order.deadline || order.eatingUntil > 0) continue;
+            if (order.eatingUntil > 0) continue;
+            if (order.deadline <= 0 || now < order.deadline)
+            {
+                if (order.channel == DineIn) waiting++;
+                continue;
+            }
+            ordersDirty = true;
             if (order.channel == DineIn) guests[order.table].SetActive(false);
             if (order.number == selectedNumber) selectedNumber = 0;
             orders.RemoveAt(i);
@@ -493,24 +621,32 @@ public sealed class ChickenShopGame : MonoBehaviour
             Say(order.channel == DineIn ? "손님이 기다리다 돌아갔습니다." : "전화 주문을 놓쳤습니다.", ToastKind.Bad);
             if (save.ending >= 2) return;
         }
-        if (now >= nextOrder && phoneArrivals < DailyTarget)
+        bool phoneDue = now >= nextOrder && phoneArrivals < DailyTarget;
+        bool hallDue = now >= nextHallOrder && hallArrivals < HallTarget && waiting < 3;
+        if (!phoneDue && !hallDue) return;
+        RefreshAvailability();
+        if (phoneDue && HasPhoneChoices())
         {
+            ordersDirty = true;
             phoneArrivals++;
             nextOrder = now + UnityEngine.Random.Range(28f, 42f);
-            var menu = save.menus.Split(',');
-            int recipe = save.day == 1 ? 0 : Array.IndexOf(MenuKeys, menu[UnityEngine.Random.Range(0, menu.Length)]);
-            orders.Add(new Order { number = nextNumber++, recipe = Mathf.Max(0, recipe), channel = PhonePickup,
+            int recipe = phoneChoices[UnityEngine.Random.Range(0, phoneChoices.Count)];
+            int request = recipe == 0 && Has(2) && availability.CanPackQuarters &&
+                (!availability.CanPack(0) || save.day == 1 || UnityEngine.Random.value < .33f)
+                ? QuarterRequest : 0;
+            orders.Add(new Order { number = nextNumber++, recipe = recipe, channel = PhonePickup, request = request,
                 received = now, deadline = save.day == 1 ? 0 : now + 35 });
+            availability.Reserve(recipe, false, request == QuarterRequest);
             Say("전화가 울립니다. 주문대에서 접수하세요.");
         }
-        if (now < nextHallOrder || hallArrivals >= HallTarget ||
-            orders.FindAll(order => order.channel == DineIn && order.eatingUntil <= 0).Count >= 3) return;
+        if (!hallDue || !availability.CanSeat) return;
 
-        var seats = new List<int>();
+        seats.Clear();
         for (int i = 0; i < guests.Length; i++)
             if (!guests[i].activeSelf && !dirtyTables[i]) seats.Add(i);
         if (seats.Count == 0) return;
         int table = seats[UnityEngine.Random.Range(0, seats.Count)];
+        ordersDirty = true;
         hallArrivals++;
         hallVisits++;
         nextHallOrder = now + UnityEngine.Random.Range(30f, 45f);
@@ -519,8 +655,7 @@ public sealed class ChickenShopGame : MonoBehaviour
         Say($"홀 {table + 1}번에 손님이 앉았습니다.");
     }
 
-    private bool CanOrderRecipe(int recipe) => recipe >= 0 && recipe < MenuKeys.Length &&
-        Array.IndexOf(save.menus.Split(','), MenuKeys[recipe]) >= 0;
+    private bool CanOrderRecipe(int recipe) => menu.Contains(recipe);
 
     private bool NeedsPos(Order order) => order != null && IsPhone(order.channel) && order.receiptSlot < 0;
 
@@ -571,11 +706,7 @@ public sealed class ChickenShopGame : MonoBehaviour
                 if (swapMenuIndex < 0) swapMenuIndex = i;
                 else
                 {
-                    var menu = save.menus.Split(',');
-                    int a = Array.IndexOf(menu, MenuKeys[swapMenuIndex]);
-                    int b = Array.IndexOf(menu, MenuKeys[i]);
-                    (menu[a], menu[b]) = (menu[b], menu[a]);
-                    save.menus = string.Join(",", menu);
+                    menu.Swap(swapMenuIndex, i);
                     swapMenuIndex = -1;
                     SaveDay();
                 }
@@ -597,9 +728,30 @@ public sealed class ChickenShopGame : MonoBehaviour
         }
     }
 
+    private bool PosSoldOut(int recipe) => posOrder?.recipe != recipe && !CanTakePhoneOrder(recipe);
+
+    private bool CanAddToTicket(int recipe)
+    {
+        // 접수한 주문 한 개는 이미 예약되어 있다. 추가 입력분만 남은 재고와 비교한다.
+        if (posOrder?.recipe == recipe && posQuantities[recipe] == 0) return true;
+        RefreshAvailability();
+        foreach (int item in basketOrder)
+        {
+            int reserved = posOrder?.recipe == item ? 1 : 0;
+            for (int n = reserved; n < posQuantities[item]; n++)
+                availability.Reserve(item, false, item == 0 && !availability.CanPack(0));
+        }
+        return CanTakePhoneOrder(recipe);
+    }
+
     private void UpdatePosQuantity(int recipe, int change)
     {
-        if (change > 0 && posQuantities[recipe] == 0 && Array.FindAll(posQuantities, count => count > 0).Length >= 4)
+        if (change > 0 && !CanAddToTicket(recipe))
+        {
+            posMessage.text = $"{Recipes[recipe].name} 추가 불가 · 남은 재고가 없습니다.";
+            return;
+        }
+        if (change > 0 && posQuantities[recipe] == 0 && basketOrder.Count >= visibleTicketRecipes.Length)
         {
             posMessage.text = "장바구니에는 메뉴를 네 종류까지 담을 수 있습니다.";
             return;
@@ -613,20 +765,24 @@ public sealed class ChickenShopGame : MonoBehaviour
 
     private void DrawPos()
     {
+        RefreshAvailability();
         int total = 0;
-        foreach (var card in posMenuCards) card.transform.parent.parent.gameObject.SetActive(false);
-        var menu = save.menus.Split(',');
-        for (int visible = 0; visible < menu.Length && visible < posMenuCards.Length; visible++)
+        for (int i = 0; i < posMenuCards.Length; i++)
         {
-            int i = Array.IndexOf(MenuKeys, menu[visible]);
-            if (i < 0) continue;
+            var frame = posMenuCards[i].transform.parent.parent.gameObject;
+            bool visible = menu.Contains(i);
+            if (frame.activeSelf != visible) frame.SetActive(visible);
+        }
+        for (int visible = 0; visible < menu.Count && visible < posMenuCards.Length; visible++)
+        {
+            int i = menu[visible];
             var card = posMenuCards[i];
             var cardRect = (RectTransform)card.transform.parent.parent;
-            cardRect.gameObject.SetActive(true);
             cardRect.anchoredPosition = new Vector2(610 + visible % 3 * 217, -110 - visible / 3 * 107);
+            bool soldOut = !editingMenu && PosSoldOut(i);
             card.transform.parent.GetComponent<Image>().color = swapMenuIndex == i ? new Color(1, .76f, .24f) :
-                editingMenu ? new Color(.55f, .30f, .15f) : Accent;
-            card.text = $"{Recipes[i].name}\n{Recipes[i].price:N0}원";
+                editingMenu ? new Color(.55f, .30f, .15f) : soldOut ? Panel : Accent;
+            card.text = soldOut ? $"{Recipes[i].name}\n품절" : $"{Recipes[i].name}\n{Recipes[i].price:N0}원";
         }
         for (int i = 0; i < visibleTicketRecipes.Length; i++)
         {
@@ -645,7 +801,8 @@ public sealed class ChickenShopGame : MonoBehaviour
         posTicket.text = $"합계  {total:N0}원";
         posEdit.text = editingMenu ? "완료" : "편집";
         posRequest.text = posOrder == null ? "전화기에서 주문을 먼저 받으세요." :
-            $"접수한 전화 주문: {Recipes[posOrder.recipe].name} 1개";
+            $"접수한 전화 주문: {Recipes[posOrder.recipe].name} 1개" +
+            (posOrder.WantsQuarters ? " · 4등분" : "");
     }
 
     private void SubmitPos()
@@ -689,6 +846,7 @@ public sealed class ChickenShopGame : MonoBehaviour
 
     public void Interact(ShopStation station, Vector3? point = null, Vector3? normal = null)
     {
+        ordersDirty = true;
         if (station == null) return;
         if (station.action == ShopAction.Window && station.index == 1)
         {
@@ -715,7 +873,7 @@ public sealed class ChickenShopGame : MonoBehaviour
                 if (!orders.Exists(item => item != order && IsPhone(item.channel) && !item.accepted)) phoneAudio.Stop();
                 selectedNumber = order.number;
                 order.accepted = true;
-                if (order.promise == 0) order.promise = save.day >= 3 ? now + promiseMinutes * SecondsPerMinute : -1;
+                if (order.promise == 0) order.promise = now + promiseMinutes * SecondsPerMinute;
                 string pickup = order.pickup <= 0 ? "" : order.relativePickup ?
                     $" · 약 {PickupMinutes}분 뒤 픽업 요청" : $" · {Clock(order.pickup)}까지 픽업 요청";
                 Say(NeedsPos(order)
@@ -759,6 +917,12 @@ public sealed class ChickenShopGame : MonoBehaviour
                 station.gameObject.SetActive(false);
                 break;
             case ShopAction.Batter:
+                if (CanQuarterChicken())
+                {
+                    carried.quartered = true;
+                    Say("통닭을 4등분했습니다.");
+                    break;
+                }
                 if (carried?.stage != Stage.Raw || carried.recipe == 6) { Say("반죽에 넣을 닭이 필요합니다."); break; }
                 StartPrep(station, carried.recipe == 0 ? PrepMinigame.Mode.Whole : PrepMinigame.Mode.Circle,
                     () => carried.stage = Stage.Prepared);
@@ -766,16 +930,21 @@ public sealed class ChickenShopGame : MonoBehaviour
             case ShopAction.Fryer:
                 int basket = FryerSlot(station, carried != null);
                 if (carried?.recipe == 6 && carried.stage == Stage.Raw)
+                {
+                    if (cookers[basket].food != null) { Say("빈 튀김망이 필요합니다."); break; }
+                    openingBasket = cookers[basket];
                     StartPrep(station, PrepMinigame.Mode.Boneless, () =>
                     {
                         carried.stage = Stage.Prepared;
                         if (cookers[basket].food == null) UseCooker(basket, false);
                     });
+                }
                 else UseCooker(basket, false);
                 break;
             case ShopAction.Microwave: UseCooker(MicrowaveIndex, false); break;
             case ShopAction.Burner: UseCooker(BurnerIndex, false); break;
             case ShopAction.SauceJar:
+                if (!CanOrderRecipe(station.index)) { Say("관리 태블릿에서 해당 메뉴를 해금하세요."); break; }
                 if (holdingBowl || bowlDirty || Array.IndexOf(droppedBowls, true) >= 0) { Say("깨끗한 보울을 제자리에 놓으세요."); break; }
                 if (bowlSauce >= 0 && bowlSauce != station.index) { Say("다른 소스를 붓기 전에 보울을 씻으세요."); break; }
                 bowlSauce = station.index;
@@ -820,6 +989,7 @@ public sealed class ChickenShopGame : MonoBehaviour
                 else if (carried.stage is Stage.Fried or Stage.Seasoned)
                 {
                     bool bag = carried.recipe == 0;
+                    if (bag && !CanPackWhole()) break;
                     if ((bag ? bags : boxes) <= 0) { Say("먼저 포장 용기를 준비하세요."); break; }
                     StartPrep(station, bag ? PrepMinigame.Mode.PackBag : PrepMinigame.Mode.PackBox, () => Pack());
                 }
@@ -853,6 +1023,7 @@ public sealed class ChickenShopGame : MonoBehaviour
 
     public void Alternate(ShopStation station, Vector3? point = null, Vector3? normal = null)
     {
+        ordersDirty = true;
         if (station == null || save.ending >= 2) return;
         if (summary) return;
         switch (station.action)
@@ -918,6 +1089,8 @@ public sealed class ChickenShopGame : MonoBehaviour
             int code = slot.GetComponent<ShopStation>().index;
             int kind = code / 6;
             slot.SetActive(fridgeStation.IsOpen && IngredientUnlocked(kind) && stockSlots[kind, code % 6]);
+            if (slot.activeSelf && kind < 2 && slot.TryGetComponent<Renderer>(out var renderer))
+                chickenModels.Show(renderer, kind == 0 ? ChickenModels.RawWhole : "Raw pieces", Color.white, false);
         }
     }
 
@@ -962,7 +1135,7 @@ public sealed class ChickenShopGame : MonoBehaviour
         slot.transform.position = point.Value + Vector3.up * .07f;
         slot.transform.rotation = Quaternion.Euler(0, Camera.main.transform.eulerAngles.y, 0);
         slot.GetComponent<MeshFilter>().sharedMesh = carried?.stage == Stage.Packed ? boxMesh : roundFoodMesh;
-        TintFood(slot.GetComponent<Renderer>(), HeldItemColor());
+        DrawChicken(slot.GetComponent<Renderer>(), carried, HeldItemColor());
         slot.SetActive(true);
         carried = null;
         holdingBowl = false;
@@ -978,10 +1151,46 @@ public sealed class ChickenShopGame : MonoBehaviour
         normalViewPosition = prepCamera.localPosition;
         normalViewRotation = prepCamera.localRotation;
         Vector3 focus = station.transform.position + Vector3.up * 1.03f;
-        Vector3 offset = station.action == ShopAction.Pack ? new Vector3(0, .6f, .5f) : new Vector3(.6f, .55f, 0);
-        prepCamera.position = focus + offset;
-        prepCamera.LookAt(focus + Vector3.up * .05f);
+        if (station.action is ShopAction.Batter or ShopAction.Sauce)
+            focus = station.transform.TransformPoint(new Vector3(0, 1.10f, .055f));
+        else if (mode == PrepMinigame.Mode.Boneless)
+        {
+            int slot = FryerSlot(station, true);
+            var basket = cookers[slot].Basket;
+            focus = basket != null ? ChickenModels.BasketCenter(basket) : cookerRenderers[slot].transform.position;
+        }
         prep = new PrepMinigame(mode);
+        if (prep.Mixing)
+        {
+            prepCamera.SetPositionAndRotation(focus + Vector3.up * .76f,
+                Quaternion.LookRotation(Vector3.down, -station.transform.forward));
+            var promptRect = (RectTransform)promptPanel.transform;
+            var gaugeRect = (RectTransform)gaugePanel.transform;
+            savedPromptPosition = promptRect.anchoredPosition;
+            savedGaugePosition = gaugeRect.anchoredPosition;
+            promptRect.anchoredPosition += Vector2.down * 200;
+            gaugeRect.anchoredPosition += Vector2.down * 200;
+        }
+        else
+        {
+            Vector3 offset = station.action == ShopAction.Pack ? new Vector3(0, .6f, .5f) : new Vector3(.6f, .55f, 0);
+            prepCamera.position = focus + offset;
+            prepCamera.LookAt(focus + Vector3.up * .05f);
+        }
+        if (carried != null && mode is (PrepMinigame.Mode.Circle or PrepMinigame.Mode.Whole
+                or PrepMinigame.Mode.PackBox or PrepMinigame.Mode.PackBag))
+        {
+            Vector3 container = mode switch
+            {
+                PrepMinigame.Mode.PackBox => prepBoxVisual.transform.position,
+                PrepMinigame.Mode.PackBag => prepBagVisual.transform.position,
+                _ => focus
+            };
+            prepPhysics = new ChickenPrepPhysics(chickenModels, mode, container, prepCamera.right,
+                ChickenModel(carried) ?? "Raw pieces",
+                HeldItemColor(),
+                station.action == ShopAction.Sauce ? sauceColors[bowlSauce - 2] : BatterColor);
+        }
         finishPrep = completed;
         prepCompleteAt = 0;
     }
@@ -990,16 +1199,50 @@ public sealed class ChickenShopGame : MonoBehaviour
     {
         if (!Preparing) return;
         if (!cancel && prepCompleteAt <= 0 && prep.Advance(delta, held, pressed, Time.deltaTime))
-            prepCompleteAt = Time.unscaledTime + .45f;
+        {
+            if (openingBasket?.Basket != null)
+                openingBasket.batch = new BonelessBasket(chickenModels, openingBasket.Basket, false);
+            prepCompleteAt = Time.unscaledTime + (openingBasket != null ? .95f : .45f);
+        }
+        prepPhysics?.SetInput(prep.Motion, prepCompleteAt > 0 ? 0 : prep.TurnRadians, prep.Progress, Time.deltaTime);
         if (!cancel && (prepCompleteAt <= 0 || Time.unscaledTime < prepCompleteAt)) return;
         prepCamera.SetLocalPositionAndRotation(normalViewPosition, normalViewRotation);
+        if (prep.Mixing)
+        {
+            ((RectTransform)promptPanel.transform).anchoredPosition = savedPromptPosition;
+            ((RectTransform)gaugePanel.transform).anchoredPosition = savedGaugePosition;
+        }
+        prepPhysics?.Dispose();
+        prepPhysics = null;
         prep = null;
+        if (cancel) openingBasket?.Clear();
+        openingBasket = null;
         if (!cancel) finishPrep();
         finishPrep = null;
     }
 
+    private void FixedUpdate()
+    {
+        prepPhysics?.Step(Time.fixedDeltaTime, mixingForceMultiplier);
+        for (int i = 0; i < MicrowaveIndex; i++)
+            cookers[i].batch?.Step(Time.fixedDeltaTime);
+    }
+
+    private void OnDestroy()
+    {
+        prepPhysics?.Dispose();
+        foreach (var cooker in cookers) cooker.Clear();
+        chickenModels?.Dispose();
+    }
+
+    private bool CanQuarterChicken() => Has(2) &&
+        carried != null && carried.recipe == 0 && carried.stage == Stage.Fried && !carried.quartered &&
+        orders.Exists(order => order.recipe == 0 && (order.registered && order.WantsQuarters ||
+            order.channel == DineIn && order.accepted && order.eatingUntil <= 0));
+
     private void HoldReceipt(Order order)
     {
+        ordersDirty = true;
         heldReceipt = order;
         order.registered = false;
         selectedNumber = order.number;
@@ -1065,6 +1308,7 @@ public sealed class ChickenShopGame : MonoBehaviour
 
     public void Third(ShopStation station)
     {
+        ordersDirty = true;
         if (station == null || save.ending >= 2) return;
         if (summary) return;
         switch (station.action)
@@ -1081,7 +1325,7 @@ public sealed class ChickenShopGame : MonoBehaviour
                 break;
             case ShopAction.Orders:
                 promiseMinutes = promiseMinutes >= 25 ? 10 : promiseMinutes + 5;
-                if (save.day >= 3 && Selected != null) Selected.promise = now + promiseMinutes * SecondsPerMinute;
+                if (Selected != null) Selected.promise = now + promiseMinutes * SecondsPerMinute;
                 Say($"예상 대기 {promiseMinutes}분");
                 break;
             case ShopAction.Hall when incident == 4 && station.index == incidentTable: ResolveIncident(2); break;
@@ -1097,12 +1341,12 @@ public sealed class ChickenShopGame : MonoBehaviour
             float elapsed = now - cooker.started;
             if (index == MicrowaveIndex && elapsed < cooker.duration) { Say("아직 해동 중입니다."); return; }
             var food = cooker.food;
-            cooker.food = null;
+            cooker.Clear();
             if (index == BurnerIndex)
                 food.quality *= Mathf.Clamp01(1 - Mathf.Abs(elapsed - cooker.duration) / Mathf.Max(2, cooker.duration * .65f));
             if (index < MicrowaveIndex)
             {
-                food.frySeconds += elapsed;
+                food.frySeconds += cooker.FryElapsed(now);
                 food.quality = Mathf.Clamp01(1 - Mathf.Abs(food.frySeconds - cooker.fryTarget) /
                     Mathf.Max(2, cooker.fryTarget * .65f));
             }
@@ -1131,9 +1375,9 @@ public sealed class ChickenShopGame : MonoBehaviour
             _ => recipe < 9 && (carried.stage is Stage.Prepared or Stage.ParFried or Stage.Fried || recipe == 6 && carried.stage == Stage.Raw)
         };
         if (!allowed) { Say(index == BurnerIndex ? "Q로 물을 끓이고 알맞은 재료를 준비하세요." : "이 설비에 넣을 수 있는 재료가 아닙니다."); return; }
-        if (parCook && (index >= MicrowaveIndex || save.day < 3 || recipe != 0 || parFried != null ||
+        if (parCook && (index >= MicrowaveIndex || recipe != 0 || parFried != null ||
             carried.frySeconds >= Recipes[0].minutes * SecondsPerMinute * .5f))
-        { Say("초벌은 3일차부터 준비된 통닭 한 마리만 보관할 수 있습니다."); return; }
+        { Say("초벌은 준비된 통닭 한 마리만 보관할 수 있습니다."); return; }
 
         float minutes = index == MicrowaveIndex ? 2 : Recipes[recipe].minutes;
         if (parCook) minutes *= .5f;
@@ -1144,6 +1388,8 @@ public sealed class ChickenShopGame : MonoBehaviour
         cooker.started = now;
         cooker.fryTarget = minutes * SecondsPerMinute;
         cooker.duration = index < MicrowaveIndex ? Mathf.Max(0, cooker.fryTarget - cooker.food.frySeconds) : cooker.fryTarget;
+        if (recipe == 6 && cooker.Basket != null)
+            cooker.batch ??= new BonelessBasket(chickenModels, cooker.Basket, cooker.food.frySeconds >= cooker.fryTarget * .6f);
         Say($"{Recipes[recipe].name} 조리 시작 · {cooker.duration:0}초");
     }
 
@@ -1165,6 +1411,20 @@ public sealed class ChickenShopGame : MonoBehaviour
         Say("포장했습니다. 전달대로 가져가세요.");
     }
 
+    private bool CanPackWhole()
+    {
+        if (orders.Exists(order => order.registered && order.recipe == 0 &&
+            order.WantsQuarters == carried.quartered)) return true;
+        if (carried.quartered)
+        {
+            Say("통닭 4등분을 요청한 포장 영수증을 받침에 놓으세요.");
+            return false;
+        }
+        if (!orders.Exists(order => order.registered && order.recipe == 0 && order.WantsQuarters)) return true;
+        Say("작업대에서 통닭을 4등분한 뒤 포장하세요.");
+        return false;
+    }
+
     private void NormalizeProduct()
     {
         if (carried.stage == Stage.Fried && carried.recipe is >= 1 and <= 5) carried.recipe = 1;
@@ -1177,9 +1437,12 @@ public sealed class ChickenShopGame : MonoBehaviour
     private bool Deliver(bool dineIn, int table = -1)
     {
         var order = dineIn ? orders.Find(item => item.channel == DineIn && item.table == table && item.accepted && item.eatingUntil <= 0) :
-            orders.Find(item => item.registered && carried != null && item.recipe == carried.recipe);
+            orders.Find(item => item.registered && carried != null && item.recipe == carried.recipe &&
+                (item.recipe != 0 || item.WantsQuarters == carried.quartered));
         if (order == null || carried == null || (dineIn ? carried.stage != Stage.Fried || carried.recipe != 0 : carried.stage != Stage.Packed))
         { Say(dineIn ? "주문을 받은 테이블에 포장하지 않은 통닭을 제공하세요." : "받침에 놓인 영수증과 일치하는 포장 음식이 필요합니다."); return false; }
+        if (dineIn && !carried.quartered)
+        { Say("홀에 내기 전에 작업대에서 통닭을 4등분하세요."); return false; }
         float ratio = carried.frySeconds / (Recipes[carried.recipe].minutes * SecondsPerMinute);
         int points = DonenessScore(ratio);
         if (dineIn)
@@ -1223,6 +1486,7 @@ public sealed class ChickenShopGame : MonoBehaviour
 
     private void ResolveIncident(int choice)
     {
+        ordersDirty = true;
         int current = incident;
         incident = -1;
         switch (current)
@@ -1239,7 +1503,6 @@ public sealed class ChickenShopGame : MonoBehaviour
                 { save.cash = Mathf.Max(0, save.cash - 10000); ChangeReputation(-6); Say("경찰 검문으로 벌금 10,000원을 냈습니다."); }
                 else
                 {
-                    if (WorkerCan(2)) workerTasks++;
                     save.cash += 4000;
                     revenue += 4000;
                     save.sales += 4000;
@@ -1274,10 +1537,10 @@ public sealed class ChickenShopGame : MonoBehaviour
 
     private void CloseShop()
     {
-        if (phoneArrivals < DailyTarget || hallArrivals < HallTarget)
-        { posMessage.text = "오늘 예정된 손님이 아직 남아 있습니다."; return; }
+        ordersDirty = true;
         if (orders.Count > 0) { posMessage.text = "남은 주문과 식사가 끝난 뒤 마감하세요."; return; }
-        if (save.day == 1 && served == 0) { posMessage.text = "첫 주문을 전달한 뒤 마감하세요."; return; }
+        if (CanExpectCustomers())
+        { posMessage.text = "오늘 예정된 손님이 아직 남아 있습니다."; return; }
         int wage = workerIssue == 2 || save.worker < 0 ? 0 : save.worker >= 4 ? 4500 : 3000;
         save.cash = Mathf.Max(0, save.cash - wage);
         report = $"완료 {served}건 · 놓친 주문 {missed}건 · 홀 방문 {hallVisits}팀\n매출 {revenue:N0}원 · 인건비 {wage:N0}원";
@@ -1288,17 +1551,16 @@ public sealed class ChickenShopGame : MonoBehaviour
 
     private void FinishDay()
     {
-        bool completedTutorial = save.day == 1 && served > 0;
         save.cash -= RestockPrice;
         for (int i = 0; i < restockItems.Length; i++) AddStock(i, restockItems[i]);
         save.day++;
         SaveDay();
         BeginDay();
-        if (completedTutorial) Say("튜토리얼 완료 · 이제 자유롭게 매장을 운영하세요.");
     }
 
     private void SaveDay()
     {
+        save.menus = menu.ToCsv();
         save.hasFryer2 = Has(0);
         save.hallOpen = Has(2);
         PlayerPrefs.SetString(SaveKey, JsonUtility.ToJson(save));
@@ -1311,7 +1573,7 @@ public sealed class ChickenShopGame : MonoBehaviour
     private string UpgradeRequirement(int id)
     {
         if ((id == 2 || id == 12) && Level < 5) return "매장 레벨 5 필요";
-        if ((id == 6 || id == 12) && !Has(2)) return "홀 확장 필요";
+        if (id == 12 && !Has(2)) return "홀 확장 필요";
         if (id == 8 && !Has(7)) return "에어컨 구매 필요";
         if (id >= 9 && id <= 11 && Level < 3) return "매장 레벨 3 필요";
         if (id >= 3 && id <= 5 && Level < 2) return "매장 레벨 2 필요";
@@ -1321,11 +1583,12 @@ public sealed class ChickenShopGame : MonoBehaviour
     private void Buy()
     {
         int id = shopChoice;
+        if (!Upgrades.TryGetValue(id, out var upgrade)) return;
         if (IsPurchased(id)) { Say("이미 구입했습니다."); return; }
         string requirement = UpgradeRequirement(id);
         if (requirement != null) { Say(requirement); return; }
-        if (save.cash < Prices[id]) { Say("잔액이 부족합니다."); return; }
-        save.cash -= Prices[id];
+        if (save.cash < upgrade.price) { Say("잔액이 부족합니다."); return; }
+        save.cash -= upgrade.price;
         if (id == 12)
         {
             save.worker = UnityEngine.Random.Range(0, 8);
@@ -1334,13 +1597,13 @@ public sealed class ChickenShopGame : MonoBehaviour
         }
         else if (UpgradeMenu(id) >= 0)
         {
-            save.menus += "," + MenuKeys[UpgradeMenu(id)];
-            Say($"{Upgrades[id]} 해금 완료");
+            menu.Unlock(UpgradeMenu(id));
+            Say($"{upgrade.name} 해금 완료");
         }
         else
         {
             save.upgrades |= 1 << id;
-            Say(id == 2 ? "확장 공사 완료 · 칸막이를 철거하고 홀을 열었습니다." : $"{Upgrades[id]} 구입 완료");
+            Say(id == 2 ? "확장 공사 완료 · 칸막이를 철거하고 홀을 열었습니다." : $"{upgrade.name} 구입 완료");
         }
         ApplyUpgrades();
         SaveDay();
@@ -1349,7 +1612,7 @@ public sealed class ChickenShopGame : MonoBehaviour
     private void ApplyUpgrades()
     {
         foreach (var jar in sauceJars)
-            jar.SetActive(CanOrderRecipe(jar.GetComponent<ShopStation>().index));
+            jar.SetActive(true);
         secondFryer.SetActive(Has(0));
         hall.SetActive(Has(2));
         hallShutter.SetActive(!Has(2));
@@ -1357,7 +1620,6 @@ public sealed class ChickenShopGame : MonoBehaviour
         fridge.SetActive(Has(3));
         selfBar.SetActive(Has(4));
         kiosk.SetActive(Has(5));
-        robot.SetActive(Has(6));
         climate.SetActive(Has(7));
         worker.SetActive(save.worker >= 0 && workerIssue != 2);
     }
@@ -1379,7 +1641,11 @@ public sealed class ChickenShopGame : MonoBehaviour
 
     private void Say(string message, ToastKind kind = ToastKind.Info)
     {
-        if (TabletOpen) tabletMessage = message;
+        if (TabletOpen)
+        {
+            tabletMessage = message;
+            tabletDirty = true;
+        }
         notification.text = message;
         toastStarted = Time.unscaledTime;
         toastPanel.color = kind switch
@@ -1390,14 +1656,23 @@ public sealed class ChickenShopGame : MonoBehaviour
         };
     }
 
-    private void Draw()
+    private void Draw(bool ringing)
     {
         UpdateFoodVisuals();
         UpdateGuestSigns();
-        clockLabel.text = Clock(now);
-        goalLabel.text = save.ending >= 2 ? "" : save.day == 1 ? TutorialInstruction() : CurrentGoal();
-        status.text = $"{save.day}일차 · Lv.{Level}\n현금 {save.cash:N0}원 · 평판 {save.reputation}\n재고 생닭 {save.stock} · 조각 {save.stockPieces} · 순살 {save.stockBoneless}";
-        bool ringing = orders.Exists(order => IsPhone(order.channel) && !order.accepted);
+        int minute = Mathf.FloorToInt(now / SecondsPerMinute);
+        if (minute != displayedMinute)
+        {
+            displayedMinute = minute;
+            clockLabel.text = Clock(now);
+        }
+        goalLabel.text = save.ending >= 2 ? "" : CurrentGoal();
+        var currentStatus = (save.day, Level, save.cash, save.reputation, save.stock, save.stockPieces, save.stockBoneless);
+        if (displayedStatus != currentStatus)
+        {
+            displayedStatus = currentStatus;
+            status.text = $"{save.day}일차 · Lv.{Level}\n현금 {save.cash:N0}원 · 평판 {save.reputation}\n재고 생닭 {save.stock} · 조각 {save.stockPieces} · 순살 {save.stockBoneless}";
+        }
         ringText.gameObject.SetActive(!GameOver && ringing && Mathf.Repeat(Time.unscaledTime * 3f, 1) < .5f);
         if (pressedButton != null && Time.unscaledTime >= pressedUntil)
         {
@@ -1426,13 +1701,22 @@ public sealed class ChickenShopGame : MonoBehaviour
             endingShown = true;
         }
 
-        receipts.text = summary ? $"영업 마감\n{report}\n\n매장 관리대에서 F를 눌러 발주하세요." : ReceiptText();
+        if (ordersDirty)
+        {
+            ordersDirty = false;
+            receipts.text = summary ? $"영업 마감\n{report}\n\n매장 관리대에서 F를 눌러 발주하세요." : ReceiptText();
+        }
         prompt.text = Preparing ? (prepCompleteAt > 0 ? "완료!" : prep.Prompt) :
             hovered == null ? "" : StationText(hovered);
         promptPanel.SetActive(!string.IsNullOrEmpty(prompt.text));
-        string handText = heldReceipt != null ? $"영수증 #{heldReceipt.number}" : holdingBowl ? "보울" :
-            carried == null ? "비어 있음" : Recipes[carried.recipe].name + " · " + StageName(carried.stage);
-        guide.text = $"손: {handText}";
+        var currentHand = (heldReceipt?.number ?? -1, holdingBowl, carried?.recipe ?? -1, carried?.stage ?? Stage.Raw);
+        if (displayedHand != currentHand)
+        {
+            displayedHand = currentHand;
+            string handText = heldReceipt != null ? $"영수증 #{heldReceipt.number}" : holdingBowl ? "보울" :
+                carried == null ? "비어 있음" : Recipes[carried.recipe].name + " · " + StageName(carried.stage);
+            guide.text = $"손: {handText}";
+        }
         DrawGauge();
     }
 
@@ -1457,7 +1741,7 @@ public sealed class ChickenShopGame : MonoBehaviour
             for (int i = 0; i < MicrowaveIndex; i++)
             {
                 if (cookers[i].food == null) continue;
-                float amount = (cookers[i].food.frySeconds + now - cookers[i].started) / cookers[i].fryTarget;
+                float amount = cookers[i].FrySeconds(now) / cookers[i].fryTarget;
                 if (amount <= highest) continue;
                 highest = amount;
                 index = i;
@@ -1467,7 +1751,7 @@ public sealed class ChickenShopGame : MonoBehaviour
         if (index < 0) return;
         gaugeZone.SetActive(true);
         var cooker = cookers[index];
-        float elapsed = cooker.food.frySeconds + now - cooker.started;
+        float elapsed = cooker.FrySeconds(now);
         float ratio = elapsed / cooker.fryTarget;
         timer.fillAmount = Mathf.Clamp01(ratio / 1.6f);
         timer.color = ratio >= .933f && ratio <= 1.2f ? GaugePerfect : ratio > 1.4f ? GaugeBurnt : GaugeNormal;
@@ -1477,6 +1761,8 @@ public sealed class ChickenShopGame : MonoBehaviour
     private string CurrentGoal()
     {
         if (summary) return "관리 태블릿에서 발주를 확정하세요.";
+        if (orders.Count == 0 && (phoneArrivals < DailyTarget || hallArrivals < HallTarget) && !CanExpectCustomers())
+            return "판매 가능한 메뉴가 없습니다. 포스에서 마감하세요.";
         if (orders.Exists(order => IsPhone(order.channel) && !order.accepted))
             return "전화가 울립니다. 주문대에서 받으세요.";
         if (orders.Exists(order => order.accepted && NeedsPos(order)))
@@ -1488,6 +1774,7 @@ public sealed class ChickenShopGame : MonoBehaviour
             Stage.Raw when carried.recipe == 6 => "튀김기에서 순살 봉지를 뜯으세요.",
             Stage.Raw => "작업대에서 튀김옷을 입히세요.",
             Stage.Prepared or Stage.ParFried => "튀김기에서 닭을 익히세요.",
+            Stage.Fried when CanQuarterChicken() => "작업대에서 F를 눌러 통닭을 4등분하세요.",
             Stage.Packed => "음식 진열대에서 주문을 전달하세요.",
             _ => "필요한 소스를 선택하거나 음식을 포장하세요."
         };
@@ -1500,14 +1787,16 @@ public sealed class ChickenShopGame : MonoBehaviour
 
     private void UpdateGuestSigns()
     {
-        if (!Has(2) || Camera.main == null) return;
+        if (!Has(2) || orders.Count == 0) return;
+        var camera = Camera.main;
+        if (camera == null) return;
         foreach (var order in orders)
         {
             if (order.channel != DineIn) continue;
             var sign = guestSigns[order.table];
             sign.text = order.eatingUntil > 0 ? "식사 중" : order.accepted ? "음식 대기" : "주문 대기";
-            sign.transform.parent.rotation = Camera.main.transform.rotation;
-            var backdrop = sign.transform.parent.GetComponentInChildren<Image>(true);
+            sign.transform.parent.rotation = camera.transform.rotation;
+            var backdrop = guestBackdrops[order.table];
             if (backdrop != null)
                 backdrop.color = order.eatingUntil > 0 ? new Color(.22f, .58f, .30f) :
                     order.accepted ? new Color(.68f, .40f, .12f) : Accent;
@@ -1531,36 +1820,64 @@ public sealed class ChickenShopGame : MonoBehaviour
             prepBoxLid.localRotation = Quaternion.Euler(Mathf.Lerp(110, 0, prep.LidProgress), 0, 0);
         }
         sauceBowlVisual.SetActive(!holdingBowl && Array.IndexOf(droppedBowls, true) < 0);
-        heldFood.gameObject.SetActive(carried != null || holdingBowl ||
-            (Preparing && !prepBoxVisual.activeSelf && !prepBagVisual.activeSelf));
+        heldFood.gameObject.SetActive(prepPhysics == null && openingBasket == null && (carried != null || holdingBowl ||
+            (Preparing && !prepBoxVisual.activeSelf && !prepBagVisual.activeSelf)));
         if (heldFood.gameObject.activeSelf)
         {
-            heldFood.GetComponent<MeshFilter>().sharedMesh = carried?.stage == Stage.Packed ? boxMesh : roundFoodMesh;
+            var mesh = carried?.stage == Stage.Packed ? boxMesh : roundFoodMesh;
+            if (heldMesh.sharedMesh != mesh) heldMesh.sharedMesh = mesh;
             heldFood.transform.localPosition = Preparing
                 ? new Vector3(prep.Motion.x, -.12f + prep.Motion.y, .46f)
                 : foodViewPosition;
-            TintFood(heldFood, HeldItemColor());
+            DrawChicken(heldFood, carried, HeldItemColor());
         }
-        foreach (var station in cookingStations)
-        {
-            if (station.action == ShopAction.Fryer)
-            {
-                DrawCooker(station.contents, station.index * 2);
-                DrawCooker(station.secondaryContents, station.index * 2 + 1);
-            }
-            else DrawCooker(station.contents, PeekCooker(station));
-        }
+        for (int i = 0; i < cookerRenderers.Length; i++)
+            if (cookerRenderers[i] != null) DrawCooker(cookerRenderers[i], i);
     }
 
-    private void DrawCooker(GameObject indicator, int index)
+    private void DrawCooker(Renderer anchor, int index)
     {
         var cooker = cookers[index];
-        indicator.SetActive(cooker.food != null);
+        cooker.MoveBasket(Time.deltaTime);
+        bool occupied = cooker.food != null && cooker.batch == null;
+        if (anchor.gameObject.activeSelf != occupied) anchor.gameObject.SetActive(occupied);
         if (cooker.food == null) return;
         float elapsed = Mathf.Max(0, now - cooker.started);
-        Color color = index < MicrowaveIndex ? FryColor(cooker.food, cooker.food.frySeconds + elapsed) :
+        Color color = index < MicrowaveIndex ? FryColor(cooker.food, cooker.FrySeconds(now)) :
             Color.Lerp(FoodColor(cooker.food, 0), BatterColor, Mathf.Clamp01(elapsed / cooker.duration));
-        TintFood(indicator.GetComponent<Renderer>(), color);
+        if (index < MicrowaveIndex)
+        {
+            bool crust = cooker.FrySeconds(now) >= cooker.fryTarget * .6f;
+            if (cooker.batch != null)
+            {
+                cooker.batch.UpdateAppearance(crust, color);
+                return;
+            }
+            string model = ChickenModel(cooker.food, !crust);
+            chickenModels.Show(anchor, model, color, true, cooker.Basket);
+            if (anchor.enabled) TintFood(anchor, color);
+        }
+        else DrawChicken(anchor, cooker.food, color);
+    }
+
+    private static string ChickenModel(Food food, bool? rawOverride = null)
+    {
+        if (food == null || food.stage == Stage.Packed || food.recipe >= 7 ||
+            food.recipe == 6 && food.stage == Stage.Raw && !rawOverride.HasValue) return null;
+        if (food.quartered) return ChickenModels.Quartered;
+        bool raw = rawOverride ?? (food.stage is Stage.Raw or Stage.Prepared);
+        if (food.recipe == 6) return raw ? ChickenModels.RawBoneless : ChickenModels.FriedBoneless;
+        return food.recipe == 0 ? (raw ? ChickenModels.RawWhole : ChickenModels.FriedWhole)
+            : raw ? "Raw pieces" : "Fried pieces";
+    }
+
+    private void DrawChicken(Renderer anchor, Food food, Color color)
+    {
+        string model = ChickenModel(food);
+        bool plain = food != null && food.stage is (Stage.Prepared or Stage.ParFried or Stage.Fried or Stage.Seasoned) &&
+            !food.quartered;
+        chickenModels.Show(anchor, model, model == null || plain ? color : Color.white, plain);
+        if (anchor.enabled) TintFood(anchor, color);
     }
 
     private Color FoodColor(Food food, float elapsed) => food.stage switch
@@ -1586,39 +1903,6 @@ public sealed class ChickenShopGame : MonoBehaviour
         target.SetPropertyBlock(foodTint);
     }
 
-    private string TutorialInstruction()
-    {
-        if (summary) return "8/8  발주 · 매장 관리대에서 F를 누르고 [발주 확정]을 선택하세요.";
-        if (served > 0) return "7/8  마감 · 주문대 옆 포스를 열고 [영업 마감]을 누르세요.";
-        var tutorialCooker = cookers[0].food != null ? cookers[0] : cookers[1];
-        if (tutorialCooker.food != null)
-        {
-            float remaining = tutorialCooker.started + tutorialCooker.duration - now;
-            return remaining > 0
-                ? $"4/8  튀기기 · 게이지가 찰 때까지 기다리세요. {Mathf.CeilToInt(remaining)}초 남음"
-                : "4/8  튀기기 · 조리 완료! 튀김기에서 F로 통닭을 꺼내세요.";
-        }
-        if (Selected == null)
-            return orders.Count == 0 ? "1/8  접수 · 전화가 오면 주문대를 바라보고 F를 누르세요." :
-                "1/8  접수 · 전화 주문이 도착했습니다. 주문대에서 F를 누르세요.";
-        if (heldReceipt != null)
-            return "1/8  영수증 · 전화기 옆 받침의 빈 곳을 조준하고 F로 내려놓으세요.";
-        if (NeedsPos(Selected))
-            return "1/8  주문 등록 · 포스에서 F를 누르고 통닭 카드를 선택한 뒤 [주문]을 눌러주세요.";
-        if (carried == null) return "2/8  재료 · 냉장고를 F로 열고 선반의 생닭을 집으세요.";
-        return carried.stage switch
-        {
-            Stage.Raw => "3/8  튀김옷 · 튀김옷 작업대에서 F를 누르세요.",
-            Stage.Prepared => "4/8  튀기기 · 튀김기에서 F로 닭을 넣으세요.",
-            Stage.Fried when carried.frySeconds < Recipes[carried.recipe].minutes * SecondsPerMinute =>
-                "4/8  튀기기 · 닭을 다시 넣으면 이어서 익힐 수 있습니다.",
-            Stage.Fried when bags == 0 => "5/8  포장 · 포장대에서 Q로 봉투를 준비하세요.",
-            Stage.Fried => "5/8  포장 · 포장대에서 F로 통닭을 포장하세요.",
-            Stage.Packed => "6/8  전달 · 전달대에서 F로 손님에게 통닭을 전달하세요.",
-            _ => "2/8  재료 · 냉동고에서 F로 닭을 꺼내세요."
-        };
-    }
-
     private string ReceiptText()
     {
         var text = new System.Text.StringBuilder($"주문 현황 (오늘 {phoneArrivals}/{DailyTarget})\n");
@@ -1627,7 +1911,7 @@ public sealed class ChickenShopGame : MonoBehaviour
         {
             string request = RequestText(order.request);
             string channel = order.channel switch { PhonePickup => "전화 포장", PhoneDelivery => "전화 배달", WalkIn => "방문 포장", _ => $"홀 {order.table + 1}번" };
-            text.Append(order == Selected ? "▶ " : "   ").Append($"#{order.number} {channel}  {Recipes[order.recipe].name}");
+            text.Append(order.number == selectedNumber ? "▶ " : "   ").Append($"#{order.number} {channel}  {Recipes[order.recipe].name}");
             if (request.Length > 0) text.Append(" · ").Append(request);
             text.Append("  ").Append(Clock(order.received));
             if (order.pickup > 0 && order.accepted && order.noted)
@@ -1646,7 +1930,7 @@ public sealed class ChickenShopGame : MonoBehaviour
 
     private static string RequestText(int request) => request switch
     {
-        1 => "소스 많이", 2 => "바삭하게", 3 => "정확히 30초 추가", _ => ""
+        1 => "소스 많이", 2 => "바삭하게", 3 => "정확히 30초 추가", QuarterRequest => "통닭 4등분", _ => ""
     };
 
     private static string StageName(Stage stage) => stage switch
@@ -1659,17 +1943,18 @@ public sealed class ChickenShopGame : MonoBehaviour
     {
         string hint = station.action switch
         {
-            ShopAction.Orders => save.day >= 3 ? $"F 접수/선택 · R 대기 {promiseMinutes}분 변경" : "F 접수/선택",
+            ShopAction.Orders => $"F 접수/선택 · R 대기 {promiseMinutes}분 변경",
             ShopAction.PointOfSale => "F 포스 화면 열기",
+            ShopAction.Batter when CanQuarterChicken() => "F 통닭 4등분",
             ShopAction.Receipt => heldReceipt == null ? "F 영수증 집기 · Q 연락처/픽업 메모" : "빈 곳을 조준하고 F로 내려놓기",
             ShopAction.ReceiptPlacement => heldReceipt == null ? "전화 영수증을 놓는 곳" : "F 조준한 위치에 영수증 내려놓기 · Q 메모",
             ShopAction.Freezer => fridgeStation.IsOpen ? "F 닫기·되돌리기 · R 생닭 긴급 보충" : "F 냉장고 열기",
             ShopAction.Ingredient => "F 선반 재료 꺼내기·되돌리기",
             ShopAction.Sink => "F 보울 씻기",
-            ShopAction.SauceJar => "F 소스 붓기",
+            ShopAction.SauceJar => CanOrderRecipe(station.index) ? "F 소스 붓기" : "관리 태블릿에서 메뉴 해금 필요",
             ShopAction.Drop => "F 집기 · Q 내려놓기",
             ShopAction.Trash => "F 손에 든 음식 버리기",
-            ShopAction.Fryer => save.day >= 3 ? "F 넣기/꺼내기 · Q 초벌 넣기" : "F 넣기/꺼내기",
+            ShopAction.Fryer => "F 넣기/꺼내기 · Q 초벌 넣기",
             ShopAction.Pack => $"F 포장·상자 접기 ({boxes}) · Q 봉투 준비 ({bags})",
             ShopAction.Sauce => "F 보울 사용·집기·놓기",
             ShopAction.Burner => waterReady > now ? $"물 끓는 중 {waterReady - now:0.0}초" : "Q 물 끓이기 · F 넣기/꺼내기",
@@ -1684,8 +1969,9 @@ public sealed class ChickenShopGame : MonoBehaviour
         if (index >= 0 && cookers[index].food != null)
         {
             float left = cookers[index].started + cookers[index].duration - now;
-            hint += left > 0 ? $" · {left:0.0}초 남음" : $" · 완료 +{-left:0.0}초";
-            if (index < MicrowaveIndex) hint += $" · {Doneness((cookers[index].food.frySeconds + now - cookers[index].started) / cookers[index].fryTarget)}";
+            hint += left > 0 ? $" · {left:0.0}초 남음" :
+                index < MicrowaveIndex ? $" · 적정 시간 +{-left:0.0}초" : " · 완료";
+            if (index < MicrowaveIndex) hint += $" · {Doneness(cookers[index].FrySeconds(now) / cookers[index].fryTarget)}";
         }
         return $"{station.label}\n{hint}";
     }

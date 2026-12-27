@@ -13,6 +13,7 @@ public sealed class ShopStation : MonoBehaviour
     public string label;
     public GameObject contents;
     public GameObject secondaryContents;
+    public Transform leftBasket, rightBasket;
     [SerializeField] private Transform[] openingPanels = System.Array.Empty<Transform>();
     [SerializeField] private float[] openingAngles = System.Array.Empty<float>();
     private float openingProgress;
@@ -21,19 +22,32 @@ public sealed class ShopStation : MonoBehaviour
     public void SetOpen(bool open, bool immediate = false)
     {
         IsOpen = open;
-        if (!immediate) return;
+        if (openingPanels.Length == 0) return;
+        StopAllCoroutines();
+        if (!immediate && isActiveAndEnabled)
+        {
+            StartCoroutine(AnimatePanels());
+            return;
+        }
         openingProgress = open ? 1 : 0;
         UpdateOpeningPose();
     }
 
-    void Update()
+    private void OnEnable()
     {
-        if (openingPanels.Length == 0) return;
+        if (openingProgress != (IsOpen ? 1 : 0)) SetOpen(IsOpen, true);
+    }
+
+    private System.Collections.IEnumerator AnimatePanels()
+    {
         float target = IsOpen ? 1 : 0;
-        if (openingProgress == target) return;
-        openingProgress = Mathf.MoveTowards(openingProgress, target,
-            Time.deltaTime * (action == ShopAction.Freezer ? 4f : 2.5f));
-        UpdateOpeningPose();
+        float speed = action == ShopAction.Freezer ? 4f : 2.5f;
+        while (openingProgress != target)
+        {
+            openingProgress = Mathf.MoveTowards(openingProgress, target, Time.deltaTime * speed);
+            UpdateOpeningPose();
+            yield return null;
+        }
     }
 
     private void UpdateOpeningPose()
@@ -43,5 +57,3 @@ public sealed class ShopStation : MonoBehaviour
             openingPanels[i].localRotation = Quaternion.Euler(0, openingAngles[i] * amount, 0);
     }
 }
-
-

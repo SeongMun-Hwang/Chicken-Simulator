@@ -7,7 +7,11 @@ internal sealed class PrepMinigame
     private readonly Mode mode;
     private int phase, repetitions, previousDirection;
     private float hold, travel, angle;
-    private float angularDirection;
+    private const int MixingTurns = 4;
+    private const float MixingDegrees = MixingTurns * 360f;
+    private static readonly string MixingPrompt = $"좌클릭을 누르고 방향에 상관없이 {MixingTurns}바퀴 저으세요.";
+    internal float TurnRadians { get; private set; }
+    internal bool Mixing => mode == Mode.Circle;
     private Vector2 position = new(.075f, 0);
     private const float MetersPerPixel = .0016f;
     internal Vector2 Motion => position;
@@ -24,7 +28,7 @@ internal sealed class PrepMinigame
     {
         Mode.Whole => phase == 0 ? "닭을 아래로 내려 반죽에 담그세요." :
             phase == 1 ? "닭을 위로 들어 올리세요." : $"좌우로 반죽을 털어내세요. {repetitions}/6",
-        Mode.Circle => "왼쪽 클릭을 누르고 원을 두 바퀴 그리세요.",
+        Mode.Circle => MixingPrompt,
         Mode.Boneless => "왼쪽 클릭을 누르고 오른쪽으로 끌어 봉지를 뜯으세요.",
         Mode.FoldBox => $"왼쪽 클릭을 누른 채 위로 끌어 날개를 접으세요. {repetitions}/4",
         Mode.PrepBag => phase == 0 ? "마우스를 아래로 움직여 종이봉투를 넣으세요." : $"왼쪽 클릭으로 소금을 넣으세요. {repetitions}/3",
@@ -35,7 +39,7 @@ internal sealed class PrepMinigame
     internal float Progress => mode switch
     {
         Mode.Whole => phase == 0 ? hold / .4f * .25f : phase == 1 ? .25f + travel / .22f * .25f : .5f + repetitions / 12f,
-        Mode.Circle => angle / 720f,
+        Mode.Circle => Mathf.Clamp01(angle / MixingDegrees),
         Mode.Boneless => travel / 320f,
         Mode.FoldBox => (repetitions + travel / 150f) / 4f,
         Mode.PrepBag => phase == 0 ? travel / .6f : .5f + repetitions / 6f,
@@ -74,16 +78,19 @@ internal sealed class PrepMinigame
                 }
                 return repetitions >= 6;
             case Mode.Circle:
+                TurnRadians = 0;
                 if (!held) return false;
                 Vector2 next = Vector2.ClampMagnitude(position + delta * MetersPerPixel, .11f);
-                if (position.sqrMagnitude > .0004f && next.sqrMagnitude > .0004f)
+                // A straight stroke through the center must not count as a half turn.
+                if (position.sqrMagnitude > .0004f && next.sqrMagnitude > .0004f &&
+                    Vector2.Dot(position, next) >= 0)
                 {
-                    float step = Vector2.SignedAngle(position, next);
-                    if (angularDirection == 0 && Mathf.Abs(step) > .1f) angularDirection = Mathf.Sign(step);
-                    angle = Mathf.Max(0, angle + step * angularDirection);
+                    float step = Mathf.Atan2(position.x * next.y - position.y * next.x, Vector2.Dot(position, next));
+                    TurnRadians = step;
+                    angle += Mathf.Abs(step) * Mathf.Rad2Deg;
                 }
                 position = next;
-                return angle >= 720;
+                return angle >= MixingDegrees - .001f;
             case Mode.Boneless:
                 if (held) travel = Mathf.Max(0, travel + delta.x);
                 return travel >= 320;
